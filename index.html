@@ -817,31 +817,46 @@
       note.hidden=false;
       note.disabled=true;
       note.textContent='正在加载人脸识别…';
+      let phase='识别脚本下载失败', failed=false;
+      const timer=setTimeout(()=>fail(new Error('timeout')),60000);
       function fail(error){
+        if(failed)return;
+        failed=true;
+        clearTimeout(timer);
         console.error(error);
         note.hidden=false;
         note.disabled=false;
-        note.textContent='识别暂不可用 · 点击重试';
+        note.textContent=phase+' · 点击重试';
         note.onclick=()=>location.reload();
       }
       try {
         await new Promise((resolve,reject)=>{
           const script=document.createElement('script');
-          script.src='https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js';
+          script.src='mesh/face_mesh.js';
           script.onload=resolve;
           script.onerror=reject;
           document.head.append(script);
         });
-      const fm=new FaceMesh({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+      if(failed)return;
+      phase='浏览器不支持 WebGL，请启用图形加速';
+      const probe=document.createElement('canvas');
+      if(!probe.getContext('webgl2')&&!probe.getContext('webgl'))return fail(Error('WebGL unavailable'));
+      phase='识别模型初始化失败';
+      note.textContent='正在初始化识别模型，首次加载可能较慢…';
+      const fm=new FaceMesh({locateFile:f=>`mesh/${f}`});
       fm.setOptions({maxNumFaces:1,refineLandmarks:true,minDetectionConfidence:.55,minTrackingConfidence:.55});
       fm.onResults(results=>{
+        if(failed)return;
+        clearTimeout(timer);
         note.hidden=true;
+        phase='检测结果处理失败';
         const lm=results.multiFaceLandmarks?.[0];
-        onFaceResults(video,lm||null,results.image);
+        try{onFaceResults(video,lm||null,results.image);phase='视频帧识别失败';}
+        catch(error){fail(error);}
       });
       async function track(){
         if(video.readyState>=2){try{await fm.send({image:video});}catch(e){return fail(e);}}
-        if(currentState!=="result")requestAnimationFrame(track);}
+        if(!failed&&currentState!=="result")requestAnimationFrame(track);}
       track();
       } catch(error){fail(error);}
     }
