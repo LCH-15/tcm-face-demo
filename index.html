@@ -1,0 +1,853 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>中医智能面诊系统 v4</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+  <style>
+    :root {
+      --shell: #1f1f1f;
+      --paper: #eeeeee;
+      --ink: #222222;
+      --muted: rgba(255, 255, 255, .32);
+      --hud: rgba(255, 255, 255, .86);
+      --shadow: 0 2px 12px rgba(0, 0, 0, .16);
+      --serif: "SimSun", "STSong", "Songti SC", "Noto Serif SC", serif;
+      --sans: Arial, "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--shell);
+      color: var(--ink);
+      font-family: var(--serif);
+    }
+
+    .screen {
+      position: fixed;
+      inset: 0;
+      display: none;
+      padding: 0;
+      background: #000;
+    }
+    .screen.active { display: block; }
+
+    .state-label {
+      display: none;
+      position: absolute;
+      top: 13px;
+      left: 33px;
+      z-index: 10;
+      color: rgba(255, 255, 255, .28);
+      font: 700 17px/1.2 var(--sans);
+    }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+    }
+
+    .idle-stage { background: #000; }
+    .idle-copy {
+      position: absolute;
+      left: 50%;
+      top: 43.5%;
+      transform: translate(-50%, -50%);
+      width: min(26vw, 262px);
+      height: auto;
+    }
+    .face-guide {
+      position: absolute;
+      left: 50%;
+      top: 49%;
+      width: min(48vw, 670px);
+      height: min(57vh, 480px);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .face-guide .guide-arc {
+      position: absolute;
+      top: 0;
+      width: 60px;
+      height: 100%;
+      object-fit: fill;
+      opacity: .58;
+    }
+    .face-guide .left-arc { left: 12%; }
+    .face-guide .right-arc { right: 9%; }
+    .guide-dot {
+      position: absolute;
+      width: 25px;
+      height: 25px;
+      border-radius: 50%;
+      background: #e6e6e6;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .05);
+    }
+    .idle .d1 { left: 14%; top: 24%; }
+    .idle .d2 { left: 12%; top: 34%; }
+    .idle .d3 { left: 10.6%; top: 46%; }
+    .idle .d4 { left: 10.6%; top: 58%; }
+    .idle .d5 { left: 12%; top: 70%; }
+    .idle .d6 { left: 14.4%; top: 82%; }
+    .idle .d7 { right: 7.5%; top: 52%; }
+
+    .detect-stage { background: #111; }
+    .camera-video {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      opacity: 0;
+    }
+    .detect-stage::after {
+      display: none;
+    }
+    .video-fallback {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      display: grid;
+      place-items: center;
+      background: #111;
+      color: rgba(255, 255, 255, .42);
+      font: 700 18px/1.4 var(--sans);
+      text-align: center;
+    }
+    .video-fallback {z-index:100; color:white; padding:20px}
+    .camera-ready ~ .video-fallback {display:none}
+    .danmu {
+      position: absolute;
+      z-index: 4;
+      left: 54.5%;
+      top: 8.5%;
+      transform: translateX(-50%);
+      color: rgba(255, 255, 255, .92);
+      font-size: clamp(18px, 1.65vw, 25px);
+      letter-spacing: .05em;
+      text-shadow: 0 1px 12px rgba(0, 0, 0, .18);
+      white-space: nowrap;
+    }
+    .face-hud {
+      position: absolute;
+      z-index: 3;
+      left: 50%;
+      top: 50%;
+      width: 50vw;
+      height: min(56vh, 500px);
+      min-width: 420px;
+      min-height: 360px;
+      transform: translate(-50%, -50%);
+      transition: opacity .2s ease;
+      pointer-events: none;
+    }
+    .detect-stage.no-face .face-hud { opacity: .58; }
+    .face-status {
+      position: absolute;
+      z-index: 4;
+      left: 50%;
+      top: 43.5%;
+      transform: translate(-50%, -50%);
+      color: rgba(255, 255, 255, .9);
+      font-size: clamp(18px, 1.7vw, 24px);
+      letter-spacing: .04em;
+      text-shadow: 0 1px 12px rgba(0, 0, 0, .2);
+      white-space: nowrap;
+    }
+    .detect-stage.face-found .face-status { display: none; }
+    .scan-arcs {
+      position: absolute;
+      z-index: 3;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .scan-menu {
+      position: absolute;
+      z-index: 5;
+      inset: 0;
+      pointer-events: none;
+    }
+    .scan-node {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(255, 255, 255, .72);
+      box-shadow: var(--shadow);
+      pointer-events: auto;
+    }
+    .scan-node.active {
+      width: 55px;
+      height: 55px;
+      background: #fff;
+    }
+    .scan-node.done {
+      background: rgba(255, 255, 255, .9);
+      opacity: .95;
+    }
+    .scan-node img {
+      width: 24px;
+      height: 24px;
+      display: block;
+    }
+    .scan-node.active img {
+      width: 53px;
+      height: 53px;
+    }
+    .eye-points {
+      position: absolute;
+      z-index: 4;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+    }
+    .eye-points i {
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, .95);
+      box-shadow: 0 0 8px rgba(255, 255, 255, .9);
+      transform: translate(-50%, -50%);
+    }
+    .eye-points i:nth-child(1) { left: 43%; top: 42%; }
+    .eye-points i:nth-child(2) { left: 44%; top: 47%; }
+    .eye-points i:nth-child(3) { left: 45%; top: 42%; }
+    .eye-points i:nth-child(4) { left: 56%; top: 42%; }
+    .eye-points i:nth-child(5) { left: 57%; top: 47%; }
+    .eye-points i:nth-child(6) { left: 58%; top: 42%; }
+    .metric-stack {
+      position: absolute;
+      z-index: 5;
+      left: 76%;
+      top: 32%;
+      width: 282px;
+    }
+    .metric-img {
+      display: block;
+      height: auto;
+      filter: drop-shadow(0 2px 10px rgba(0, 0, 0, .15));
+    }
+    .metric-img.small {
+      width: 141px;
+      margin-left: 0;
+      margin-bottom: 8px;
+      opacity: .78;
+    }
+    .metric-img.large { width: 256px; }
+    .metric-dynamic {
+      position: absolute;
+      left: 48px;
+      top: 11px;
+      color: #777;
+      font-size: 15px;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .metric-dynamic strong {
+      margin-left: 24px;
+      color: #777;
+      font-weight: 400;
+    }
+    .metric-ghost {
+      width: 141px;
+      height: 26px;
+      margin: 12px 0 0 0;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, .55);
+    }
+    .scan-mask {
+      position: absolute;
+      z-index: 4;
+      right: 0;
+      bottom: 14px;
+      width: 21.2%;
+      height: 9%;
+      background: rgba(158, 157, 148, .86);
+    }
+    .result-stage,
+    .poster-stage,
+    .gallery-stage { background: #f5f5f5; }
+    .result-layout {
+      height: 100%;
+      display: grid;
+      grid-template-columns: 42% 1fr;
+      align-items: center;
+      padding: 40px 30px;
+      box-sizing: border-box;
+    }
+    .result-cards {
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      display: grid;
+      gap: 12px;
+      padding: 10px 5px;
+    }
+    .card {
+      background: rgba(255, 255, 255, .85);
+      border-radius: 7px;
+      box-shadow: 0 1px 7px rgba(0, 0, 0, .12);
+      padding: 16px 16px;
+      color: #333;
+    }
+    .card h2,
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 17px;
+      line-height: 1;
+      font-weight: 700;
+      color: #222;
+    }
+    .desc-box {
+      min-height: 86px;
+      padding: 10px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, .6);
+      color: #555;
+      font-size: 14px;
+      line-height: 1.35;
+    }
+    .opinion {
+      min-height: 31px;
+      padding: 7px 8px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, .7);
+      color: #666;
+      font-size: 14px;
+      line-height: 1.2;
+    }
+    .opinion + .opinion { margin-top: 9px; }
+    .advice-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+    .advice {
+      min-height: 112px;
+      padding: 10px 8px;
+      background: rgba(255, 255, 255, .65);
+      border-radius: 4px;
+      text-align: center;
+      color: #666;
+      font-size: 12px;
+      line-height: 1.28;
+    }
+    .advice b {
+      display: block;
+      margin: 5px 0;
+      color: #444;
+      font-size: 14px;
+      font-weight: 400;
+    }
+    .advice-mark {
+      display: block;
+      width: 22px;
+      height: 18px;
+      margin: 0 auto;
+      border-radius: 50%;
+      background: radial-gradient(circle at 40% 35%, #e5e1d9 0 35%, #bcb6aa 36% 100%);
+    }
+    .rx-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      column-gap: 52px;
+      row-gap: 6px;
+    }
+    .rx {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 9px;
+      background: rgba(255, 255, 255, .6);
+      border-radius: 3px;
+      color: #666;
+      font-size: 14px;
+    }
+    .hero-figure {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      padding-right: 9%;
+    }
+    .hero-figure img {
+      width: min(48vw, 620px);
+      height: min(72vh, 620px);
+      object-fit: contain;
+    }
+    .qr-wrap {
+      position: absolute;
+      right: 12.1%;
+      bottom: 11.1%;
+      text-align: center;
+      color: #222;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .qr {
+      display: block;
+      width: 94px;
+      height: 94px;
+      max-width: 94px;
+      max-height: 94px;
+      margin: 9px auto 0;
+      image-rendering: pixelated;
+      object-fit: contain;
+    }
+
+    .poster-stage {
+      display: flex;
+      justify-content: center;
+      overflow-y: auto;
+    }
+    .phone-poster {
+      width: min(100%, 422px);
+      min-height: 100%;
+      background: #f5f5f5;
+      padding-bottom: 22px;
+    }
+    .phone-poster .poster-art {
+      display: block;
+      width: 84%;
+      height: 420px;
+      margin: 38px auto 0;
+      object-fit: contain;
+    }
+    .phone-poster .result-cards {
+      width: 88%;
+      margin: -5px auto 0;
+      transform: none;
+      gap: 12px;
+    }
+    .save-tip {
+      margin-top: 14px;
+      text-align: center;
+      color: #333;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .gallery-stage { padding: 106px 10.8% 70px; }
+    .gallery-tab {
+      position: absolute;
+      left: 22px;
+      top: 23px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #fff;
+      color: #222;
+      font: 700 18px/1 var(--serif);
+    }
+    .identity-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 58px 82px;
+      height: 100%;
+      align-items: center;
+    }
+    .identity-grid img {
+      width: 100%;
+      aspect-ratio: 1;
+      object-fit: contain;
+    }
+
+    .nav-hotspot {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      z-index: 20;
+      display: flex;
+      gap: 6px;
+      opacity: .08;
+      transition: opacity .2s ease;
+    }
+    .nav-hotspot:hover { opacity: .9; }
+    .nav-hotspot button {
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: 50%;
+      background: #fff;
+      color: #222;
+      cursor: pointer;
+      font: 700 12px/1 var(--sans);
+    }
+
+    @media (max-width: 800px) {
+      .screen { padding: 43px 30px 22px; }
+      .state-label { left: 30px; }
+      .idle-copy { width: min(62vw, 262px); }
+      .face-guide { width: 86vw; }
+      .face-hud { min-width: 300px; min-height: 300px; }
+      .scan-menu { left: 4%; }
+      .scan-arc.left { left: 4%; }
+      .scan-arc.right { right: 4%; }
+      .metric-stack { left: 70%; width: 220px; }
+      .metric-img.large { width: 220px; }
+      .result-layout { grid-template-columns: 1fr; overflow-y: auto; }
+      .result-cards { width: 88%; margin: 28px auto; }
+      .hero-figure { min-height: 45vh; padding-right: 0; }
+      .hero-figure img { width: 82vw; }
+      .qr-wrap { display: none; }
+      .identity-grid { grid-template-columns: repeat(2, 1fr); gap: 30px; }
+      .gallery-stage { overflow-y: auto; padding: 82px 8% 40px; }
+    }
+    .scan-canvas { position:absolute; inset:0; z-index:2; width:100%; height:100%; pointer-events:none; }
+    .danmu-container { position:absolute; z-index:6; inset:0; overflow:hidden; pointer-events:none; }
+    .danmu-item { position:absolute; white-space:nowrap; left:100%; color:rgba(255,255,255,.92); font-size:clamp(16px,1.6vw,24px); letter-spacing:.06em; text-shadow:0 1px 8px rgba(0,0,0,.6),0 0 20px rgba(0,0,0,.3); font-weight:700; animation:danmu-scroll 10s linear forwards; }
+    @keyframes danmu-scroll { from{transform:translateX(0)} to{transform:translateX(calc(-100% - 100vw))} }
+    .mc { display:flex; align-items:center; gap:10px; background:rgba(255,255,255,.92); border-radius:14px; padding:10px 16px; box-shadow:0 2px 10px rgba(0,0,0,.15); margin-bottom:8px; backdrop-filter:blur(8px); }
+    .mc.small { padding:6px 12px; width:160px; opacity:.78; }
+    .mc.large { width:256px; transform:scale(1.05); box-shadow:0 4px 18px rgba(0,0,0,.22); }
+    .mc-name { flex:1; font-size:13px; font-weight:600; color:#333; }
+    .mc.large .mc-name { font-size:15px; }
+    .mc-val { font-family:'Courier New',monospace; font-size:16px; font-weight:700; color:#333; }
+    .mc-val.flag { color:#c8102e; }
+    .detect-stage.aligning .face-status { display:block !important; }
+    .rx-item { display:flex; justify-content:space-between; font-size:14px; color:#555; padding:4px 0; border-bottom:1px solid #eee; }
+    .rx-name { color:#222; }
+    .rx-dose { font-family:'Courier New',monospace; color:#999; }
+
+    /* ─── JUDGING ─── */
+    .judging-stage { background: #000; display: grid; place-items: center; }
+    .judging-text { color: rgba(255,255,255,.9); font-size: clamp(18px, 1.7vw, 24px); letter-spacing: .08em; animation: judging-pulse 1.5s ease-in-out infinite; }
+    @keyframes judging-pulse { 0%,100%{opacity:.6} 50%{opacity:1} }
+    .screen.result { opacity: 0; transition: opacity 1s ease; }
+    .screen.result.fade-in { opacity: 1; }
+  </style>
+</head>
+<body>
+  <section class="screen idle active" data-screen="idle">
+    <div class="state-label">待机状态</div>
+    <div class="stage idle-stage">
+      <div class="face-guide" aria-hidden="true">
+        <img class="guide-arc left-arc" src="assets/idle/arc_left.png" alt="">
+        <img class="guide-arc right-arc" src="assets/idle/arc_right.png" alt="">
+        <span class="guide-dot d1"></span>
+        <span class="guide-dot d2"></span>
+        <span class="guide-dot d3"></span>
+        <span class="guide-dot d4"></span>
+        <span class="guide-dot d5"></span>
+        <span class="guide-dot d6"></span>
+        <span class="guide-dot d7"></span>
+      </div>
+      <img class="idle-copy" src="assets/idle/hint_text.png" alt="将脸部置于中心开始检测">
+    </div>
+  </section>
+
+  <section class="screen detect" data-screen="detect">
+    <div class="state-label">检测中</div>
+    <div class="stage detect-stage no-face">
+      <video class="camera-video" autoplay muted playsinline></video>
+      <canvas class="scan-canvas" id="scan-canvas"></canvas>
+      <div class="video-fallback">正在请求摄像头权限<br>请允许浏览器访问摄像头</div>
+      <div class="danmu-container" id="danmu-container"></div>
+      <div class="face-status">将脸部置于中心开始检测</div>
+      <div class="face-hud" aria-hidden="true">
+        <svg class="scan-arcs" viewBox="0 0 600 500" preserveAspectRatio="none">
+          <path d="M 120 10 Q -40 250 120 490" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="2" stroke-dasharray="2 6" stroke-linecap="round"/>
+          <path d="M 480 10 Q 640 250 480 490" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="2" stroke-dasharray="2 6" stroke-linecap="round"/>
+        </svg>
+        <div class="scan-menu">
+          <span class="scan-node" style="left:16%;top:10%"><img src="assets/detect/icon_eye.png" alt=""></span>
+          <span class="scan-node" style="left:10%;top:26%"><img src="assets/detect/icon_blink.png" alt=""></span>
+          <span class="scan-node" style="left:7%;top:42%"><img src="assets/detect/icon_forehead.png" alt=""></span>
+          <span class="scan-node" style="left:7%;top:58%"><img src="assets/detect/icon_cheek.png" alt=""></span>
+          <span class="scan-node" style="left:10%;top:74%"><img src="assets/detect/icon_nose.png" alt=""></span>
+          <span class="scan-node" style="left:16%;top:90%"><img src="assets/detect/icon_lip.png" alt=""></span>
+        </div>
+        <div class="eye-points"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="metric-stack" id="metric-stack"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen judging" data-screen="judging">
+    <div class="stage judging-stage">
+      <div class="judging-text">判断中，请稍等</div>
+    </div>
+  </section>
+
+  <section class="screen result" data-screen="result">
+    <button style="position:fixed;bottom:14px;right:14px;z-index:100;border:0;border-radius:22px;padding:10px 18px;background:#222;color:white" onclick="location.reload()">重新检测</button>
+    <div class="state-label">结果页面</div>
+    <div class="stage result-stage">
+      <div class="result-layout">
+        <div class="result-cards" id="result-cards"></div>
+        <div class="hero-figure">
+          <img id="result-hero-img" src="assets/identity/hyper_tank.png" alt="">
+          <div class="qr-wrap">
+            <div>扫码体验</div>
+            <img class="qr" id="qr-code" src="qr.png" alt="QR">
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen poster" data-screen="poster">
+    <div class="state-label">扫码后内容</div>
+    <div class="stage poster-stage">
+      <div class="phone-poster">
+        <img class="poster-art" id="poster-art-img" src="assets/identity/hyper_tank.png" alt="">
+        <div class="result-cards" id="poster-cards"></div>
+        <div class="save-tip">—— 长按保存图片 ——</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen gallery" data-screen="gallery">
+    <div class="state-label">身份图案</div>
+    <div class="stage gallery-stage">
+      <div class="gallery-tab">身份图案</div>
+      <div class="identity-grid">
+        <img src="assets/identity/hyper_tank.png" alt="">
+        <img src="assets/identity/chill_tank.png" alt="">
+        <img src="assets/identity/hyper_slacker.png" alt="">
+        <img src="assets/identity/hyper_bland.png" alt="">
+        <img src="assets/identity/idle_fighter.png" alt="">
+        <img src="assets/identity/hyper_fighter.png" alt="">
+        <img src="assets/identity/idle_bland.png" alt="">
+        <img src="assets/identity/chill_slacker.png" alt="">
+        <img src="assets/identity/chill_fighter.png" alt="">
+        <img src="assets/identity/idle_tank.png" alt="">
+        <img src="assets/identity/chill_bland.png" alt="">
+        <img src="assets/identity/idle_slacker.png" alt="">
+      </div>
+    </div>
+  </section>
+
+
+  <script src="tcm-data.js"></script>
+  <script src="tcm-extract.js"></script>
+  <script src="tcm-logic.js"></script>
+  <script>
+    const order=["detect","result","poster"];
+    let currentState='idle',detectionStart=null,currentZoneIndex=0;
+    const scanCanvas=document.getElementById('scan-canvas');
+
+    function show(name){
+      document.querySelectorAll(".screen").forEach(s=>s.classList.toggle("active",s.dataset.screen===name));
+      history.replaceState(null,'','#'+name);
+      if(name==="detect"){currentState='idle';detectionStart=null;currentZoneIndex=0;
+        blinkCount=0;blinkInProgress=false;_alignStart=null;_resetZoneUI();
+        document.querySelector(".face-status").textContent="将脸部置于中心开始检测";
+        document.querySelector(".face-status").style.display="";
+        const dc=document.getElementById('danmu-container');if(dc)dc.innerHTML='';
+        const ms=document.getElementById('metric-stack');if(ms)ms.innerHTML='';
+      }
+    }
+
+
+    function _resetZoneUI(){
+      document.querySelectorAll(".scan-node").forEach(n=>{n.classList.remove("active","done");});
+    }
+    function _activateZone(idx){
+      document.querySelectorAll(".scan-node").forEach((n,i)=>{
+        n.classList.toggle("active",i===idx);n.classList.toggle("done",i<idx);});
+      const z=ZONES[idx];
+      const ms=document.getElementById('metric-stack');
+      ms.innerHTML=ZONES.map((zone,i)=>{
+        const cls=i===idx?'mc large':i<idx?'mc small':'mc small';
+        const key=_probeKey(zone.id);
+        const val=i<idx?Math.round((faceData.probes[key]||0)*100)+'%':'待测';
+        const flag=i<idx&&faceData.probeFlags[key];
+        return`<div class="${cls}"><span class="mc-name">${zone.name}${zone.metric}</span><span class="mc-val${flag?' flag':''}">${i===idx?'分析中':val}</span></div>`;
+      }).join('');
+    }
+    function _updateMetricPanel(zone,prog){
+      const key=_probeKey(zone.id);const val=faceData.probes[key]||0;
+      const flag=faceData.probeFlags[key];const pct=Math.round(val*100);
+      const ms=document.getElementById('metric-stack');
+      if(!ms)return;
+      const cards=ms.querySelectorAll('.mc');
+      const card=cards[currentZoneIndex];
+      if(card){
+        const valEl=card.querySelector('.mc-val');
+        if(prog<.15)valEl.textContent='分析中';
+        else{valEl.textContent=pct+'%'+(flag?(zone.abnDir==='high'?'▲':'▼'):'');
+          if(flag)valEl.classList.add('flag');else valEl.classList.remove('flag');}
+      }
+    }
+    function _completeZone(idx){
+      const z=ZONES[idx];const key=_probeKey(z.id);
+      const val=faceData.probes[key]||0;const flag=faceData.probeFlags[key];
+      document.querySelectorAll(".scan-node").forEach((n,i)=>{
+        if(i===idx){n.classList.remove("active");n.classList.add("done");}});
+      const msg=getDanmuText(z.id);if(msg)fireDanmu(msg);
+    }
+
+    function onFaceResults(video,landmarks,image){
+      const stage=document.querySelector(".detect-stage");
+      const hud=document.querySelector(".face-hud");
+      const faceStatus=document.querySelector(".face-status");
+
+      if(!landmarks){
+        faceData.detected=false;
+        _alignStart=null;
+        if(currentState==='detecting')show('detect');
+        stage.classList.remove("face-found");stage.classList.add("no-face");
+        /* HUD stays fixed at CSS defaults */
+        if(currentState==='idle'){_drawFaceGuide(null);faceStatus.textContent='靠近镜面 开始检测';faceStatus.style.display="";}
+        return;
+      }
+
+      faceData.detected=true;faceData.landmarks=landmarks;
+      const points=landmarks.map(p=>videoToStagePoint(video,p));
+      /* HUD stays fixed — no dynamic repositioning */
+      stage.classList.add("face-found");stage.classList.remove("no-face");
+
+      /* Eye points relative to fixed HUD */
+      const hudRect=hud.getBoundingClientRect();
+      const stageRect=stage.getBoundingClientRect();
+      const box={left:hudRect.left-stageRect.left,top:hudRect.top-stageRect.top,width:hudRect.width,height:hudRect.height};
+      const eyeIdx=[33,159,133,362,386,263];
+      document.querySelectorAll(".eye-points i").forEach((dot,i)=>{
+        if(points[eyeIdx[i]]){
+          dot.style.left=((points[eyeIdx[i]].x-box.left)/box.width*100)+'%';
+          dot.style.top=((points[eyeIdx[i]].y-box.top)/box.height*100)+'%';}});
+
+      if(currentState==='idle'){
+        const aligned=_isFaceAligned(landmarks);
+        _drawFaceGuide(landmarks);
+        if(aligned){
+          if(!_alignStart)_alignStart=Date.now();
+          const held=Date.now()-_alignStart;const holdPct=Math.min(held/ALIGN_HOLD,1);
+          faceStatus.textContent=`保持静止 ${Math.round(holdPct*100)}%`;faceStatus.style.display="";
+          if(held>=ALIGN_HOLD){
+            _alignStart=null;currentState='detecting';detectionStart=Date.now();
+            currentZoneIndex=0;blinkCount=0;blinkInProgress=false;
+            faceStatus.style.display="none";_activateZone(0);
+          }
+        }else{_alignStart=null;faceStatus.textContent='请将面部对准圆圈';faceStatus.style.display="";}
+        return;
+      }
+
+      if(currentState==='detecting'){
+        const elapsed=Date.now()-detectionStart;
+        if(image)extractFaceParams(image,landmarks);
+        const zoneElapsed=elapsed-currentZoneIndex*ZONE_DURATION;
+        const zoneProg=Math.min(zoneElapsed/ZONE_DURATION,1);
+        const zone=ZONES[currentZoneIndex];
+        _updateMetricPanel(zone,zoneProg);
+        _drawScanOverlay(landmarks,zone,zoneProg);
+        if(zoneElapsed>=ZONE_DURATION){
+          _completeZone(currentZoneIndex);currentZoneIndex++;
+          if(currentZoneIndex>=ZONES.length){onDetectionComplete();}
+          else{_activateZone(currentZoneIndex);}
+        }
+      }
+    }
+
+    function onDetectionComplete(){
+      if(currentState==='result')return;
+      const sc=document.getElementById('scan-canvas');
+      sc.getContext('2d').clearRect(0,0,sc.width,sc.height);
+      faceData.blinkFrequency=blinkCount/(TOTAL_DURATION/1000);
+      faceData.probes.blinkB=Math.min(faceData.blinkFrequency/.45,1);
+      faceData.probeFlags.blinkB=faceData.blinkFrequency>.35;
+
+      const cL=faceData.probes.cheekL,fA=faceData.probes.foreheadA;
+      const lA=faceData.probes.lipA,bB=faceData.probes.blinkB;
+      faceData.axisX=Math.max(-1,Math.min(1,(cL-.55)*5));
+      const heatScore=fA*.50+lA*.35+bB*.15;
+      faceData.axisY=Math.max(-1,Math.min(1,(heatScore-.52)*7));
+      calculateDerivedParams();
+      faceData.quadrant=calculateQuadrant(faceData.axisX,faceData.axisY);
+      faceData.identity=calculateIdentity(faceData);
+      faceData.identityCode=generateIdentityCode(faceData.identity);
+      prescriptionData=getPrescriptionData(faceData.quadrant,faceData);
+      renderResultPanel();
+      currentState='result';
+      document.querySelector('.camera-video').srcObject?.getTracks().forEach(t=>t.stop());
+      show("judging");
+      setTimeout(()=>{
+        const resultScreen=document.querySelector('[data-screen="result"]');
+        resultScreen.classList.remove('fade-in');
+        show("result");
+        requestAnimationFrame(()=>requestAnimationFrame(()=>resultScreen.classList.add('fade-in')));
+        setTimeout(autoPrint,2000);
+
+      },4000);
+      console.log('[完成]',faceData.identity,faceData.quadrant);
+    }
+
+    function videoToStagePoint(video,point){
+      const stage=document.querySelector(".detect-stage");
+      const r=stage.getBoundingClientRect();
+      const va=video.videoWidth/video.videoHeight,sa=r.width/r.height;
+      let dw=r.width,dh=r.height,ox=0,oy=0;
+      if(va>sa){dw=r.height*va;ox=(r.width-dw)/2;}else{dh=r.width/va;oy=(r.height-dh)/2;}
+      return{x:ox+(1-point.x)*dw,y:oy+point.y*dh};
+    }
+
+    async function startCamera(){
+      const video=document.querySelector(".camera-video");
+      const fallback=document.querySelector(".video-fallback");
+      if(!video||!navigator.mediaDevices?.getUserMedia){fallback.textContent="当前浏览器不支持摄像头预览";return;}
+      try{
+        const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:1920},height:{ideal:1080}},audio:false});
+        video.srcObject=stream;video.classList.add("camera-ready");await video.play();
+        if(scanCanvas){scanCanvas.width=video.videoWidth||1280;scanCanvas.height=video.videoHeight||720;
+          new ResizeObserver(()=>{const r=video.parentElement.getBoundingClientRect();scanCanvas.width=r.width;scanCanvas.height=r.height;}).observe(video.parentElement);}
+        startFaceTracking(video);
+       }catch(e){video.srcObject?.getTracks().forEach(t=>t.stop());video.classList.remove('camera-ready');fallback.textContent="摄像头未开启，请允许摄像头权限后点此重试";}
+    }
+
+    async function startFaceTracking(video){
+      function fail(){
+        video.srcObject?.getTracks().forEach(t=>t.stop());
+        video.classList.remove('camera-ready');
+        document.querySelector('.video-fallback').textContent='人脸识别加载失败，请检查网络后点此重试';
+      }
+      if(typeof FaceMesh!=='function')return fail();
+      const fm=new FaceMesh({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+      fm.setOptions({maxNumFaces:1,refineLandmarks:true,minDetectionConfidence:.55,minTrackingConfidence:.55});
+      fm.onResults(results=>{
+        const lm=results.multiFaceLandmarks?.[0];
+        onFaceResults(video,lm||null,results.image);
+      });
+      async function track(){
+        if(video.readyState>=2){try{await fm.send({image:video});}catch(e){console.error(e);return fail();}}
+        if(currentState!=="result")requestAnimationFrame(track);}
+      track();
+    }
+
+    window.test=function(id){
+      const allIds=Object.keys(IDENTITY_DESC);id=id||allIds[Math.floor(Math.random()*allIds.length)];
+      Object.assign(faceData,{brightness:Math.random(),hue:Math.random()*360,saturation:Math.random(),symmetry:.4+Math.random()*.6,
+        axisX:Math.random()*2-1,axisY:Math.random()*2-1,blinkFrequency:Math.random()*2,lipRedness:Math.random(),
+        cheekDeltaA:Math.random()*8-2,cheekDeltaL:Math.random()*16-10,lipDeltaL:Math.random()*16-10,lipDeltaB:Math.random()*6-2,
+        probes:{foreheadA:Math.random(),eyeL:Math.random(),blinkB:Math.random(),cheekL:Math.random(),noseB:Math.random(),lipA:Math.random()},
+        probeFlags:{foreheadA:Math.random()>.55,eyeL:Math.random()>.55,blinkB:Math.random()>.55,cheekL:Math.random()>.55,noseB:Math.random()>.55,lipA:Math.random()>.55}});
+      calculateDerivedParams();faceData.quadrant=calculateQuadrant(faceData.axisX,faceData.axisY);
+      faceData.identity=id;faceData.identityCode=generateIdentityCode(id);
+      prescriptionData=getPrescriptionData(faceData.quadrant,faceData);
+      renderResultPanel();show("result");console.log('[测试]',id,faceData.quadrant);autoPrint();
+    };
+    window.reset=function(){location.reload();};
+
+    document.querySelector('.video-fallback').onclick=()=>location.reload();
+    show('detect');
+    startCamera();
+    console.log('中医智能面诊系统 v4 (12身份版) — test() / test("上头咸鱼") / reset()');
+    console.log('当前身份列表:', Object.keys(IDENTITY_DESC));
+    console.log('如果看到"游民"，说明加载了错误的JS文件！');
+  </script>
+</body>
+</html>
