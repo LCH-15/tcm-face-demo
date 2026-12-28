@@ -818,7 +818,11 @@
       note.disabled=true;
       note.textContent='正在加载人脸识别…';
       let phase='识别脚本下载失败', failed=false;
-      const timer=setTimeout(()=>fail(new Error('timeout')),60000);
+      const timer=setTimeout(()=>{
+        note.textContent='模型仍在加载，可继续等待或点击重试';
+        note.disabled=false;
+        note.onclick=()=>location.reload();
+      },60000);
       function fail(error){
         if(failed)return;
         failed=true;
