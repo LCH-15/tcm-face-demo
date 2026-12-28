@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>中医智能面诊系统 v4</title>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+
   <style>
     :root {
       --shell: #1f1f1f;
@@ -107,7 +107,7 @@
       height: 100%;
       object-fit: cover;
       transform: scaleX(-1);
-      opacity: 0;
+      opacity: 1;
     }
     .detect-stage::after {
       display: none;
@@ -124,6 +124,8 @@
       text-align: center;
     }
     .video-fallback {z-index:100; color:white; padding:20px}
+    .tracking-note { position:absolute; bottom:5%; left:50%; transform:translateX(-50%); z-index:30; width:max-content; max-width:94%; background:#111c; border:0; color:white; padding:10px 16px; border-radius:22px; font-size:15px; }
+    .detect-stage:has(.tracking-note:not([hidden])) .face-status { visibility:hidden; }
     .camera-ready ~ .video-fallback {display:none}
     .danmu {
       position: absolute;
@@ -553,6 +555,7 @@
   <section class="screen detect" data-screen="detect">
     <div class="state-label">检测中</div>
     <div class="stage detect-stage no-face">
+      <button hidden class="tracking-note" type="button" aria-live="polite"></button>
       <video class="camera-video" autoplay muted playsinline></video>
       <canvas class="scan-canvas" id="scan-canvas"></canvas>
       <div class="video-fallback">正在请求摄像头权限<br>请允许浏览器访问摄像头</div>
@@ -802,7 +805,7 @@
       if(!video||!navigator.mediaDevices?.getUserMedia){fallback.textContent="当前浏览器不支持摄像头预览";return;}
       try{
         const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:1920},height:{ideal:1080}},audio:false});
-        video.srcObject=stream;video.classList.add("camera-ready");await video.play();
+        video.srcObject=stream;await video.play();video.classList.add("camera-ready");
         if(scanCanvas){scanCanvas.width=video.videoWidth||1280;scanCanvas.height=video.videoHeight||720;
           new ResizeObserver(()=>{const r=video.parentElement.getBoundingClientRect();scanCanvas.width=r.width;scanCanvas.height=r.height;}).observe(video.parentElement);}
         startFaceTracking(video);
@@ -810,22 +813,37 @@
     }
 
     async function startFaceTracking(video){
-      function fail(){
-        video.srcObject?.getTracks().forEach(t=>t.stop());
-        video.classList.remove('camera-ready');
-        document.querySelector('.video-fallback').textContent='人脸识别加载失败，请检查网络后点此重试';
+      const note=document.querySelector('.tracking-note');
+      note.hidden=false;
+      note.disabled=true;
+      note.textContent='正在加载人脸识别…';
+      function fail(error){
+        console.error(error);
+        note.hidden=false;
+        note.disabled=false;
+        note.textContent='识别暂不可用 · 点击重试';
+        note.onclick=()=>location.reload();
       }
-      if(typeof FaceMesh!=='function')return fail();
+      try {
+        await new Promise((resolve,reject)=>{
+          const script=document.createElement('script');
+          script.src='https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js';
+          script.onload=resolve;
+          script.onerror=reject;
+          document.head.append(script);
+        });
       const fm=new FaceMesh({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
       fm.setOptions({maxNumFaces:1,refineLandmarks:true,minDetectionConfidence:.55,minTrackingConfidence:.55});
       fm.onResults(results=>{
+        note.hidden=true;
         const lm=results.multiFaceLandmarks?.[0];
         onFaceResults(video,lm||null,results.image);
       });
       async function track(){
-        if(video.readyState>=2){try{await fm.send({image:video});}catch(e){console.error(e);return fail();}}
+        if(video.readyState>=2){try{await fm.send({image:video});}catch(e){return fail(e);}}
         if(currentState!=="result")requestAnimationFrame(track);}
       track();
+      } catch(error){fail(error);}
     }
 
     window.test=function(id){
